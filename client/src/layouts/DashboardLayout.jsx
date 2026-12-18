@@ -1,6 +1,6 @@
 import { useState, useContext, useEffect, useRef } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { AuthContext } from "../context/AuthContext";
+import { AuthContext } from "../context/auth-context";
 import api from "../services/api";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -44,12 +44,25 @@ const DashboardLayout = () => {
   };
 
   useEffect(() => {
-    if (user) {
-      fetchNotifications();
-      // Poll notifications every 30 seconds for live updates
-      const interval = setInterval(fetchNotifications, 30000);
-      return () => clearInterval(interval);
-    }
+    if (!user) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const response = await api.get("/notifications");
+        if (active && response.data.success) {
+          setNotifications(response.data.data);
+        }
+      } catch (error) {
+        console.error("Error fetching notifications:", error);
+      }
+    };
+    poll();
+    // Poll notifications every 30 seconds for live updates
+    const interval = setInterval(poll, 30000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, [user]);
 
   // Click outside listener for notifications dropdown

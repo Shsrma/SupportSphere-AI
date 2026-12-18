@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { HelpCircle, Sparkles, Brain, Clock, ShieldCheck, ArrowRight } from "lucide-react";
+import { Sparkles, Brain, Clock, ShieldCheck, ArrowRight } from "lucide-react";
 import { motion } from "framer-motion";
 
 const Landing = () => {

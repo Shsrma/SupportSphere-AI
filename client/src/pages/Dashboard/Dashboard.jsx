@@ -1,9 +1,8 @@
 import { useContext, useState, useEffect } from "react";
-import { AuthContext } from "../../context/AuthContext";
+import { AuthContext } from "../../context/auth-context";
 import { Link } from "react-router-dom";
-import { Ticket, Sparkles, User, Shield, HelpCircle, Clock, CheckCircle2, AlertCircle, Plus, Loader2 } from "lucide-react";
+import { Ticket, Sparkles, User, Clock, CheckCircle2, AlertCircle, Plus, Loader2 } from "lucide-react";
 import api from "../../services/api";
-import { motion } from "framer-motion";
 
 const Dashboard = () => {
   const { user, isAdmin, isSupport } = useContext(AuthContext);
@@ -12,24 +11,26 @@ const Dashboard = () => {
 
   // Fetch recent user tickets if not admin/support
   useEffect(() => {
-    if (!isAdmin && !isSupport) {
-      fetchUserTickets();
-    }
-  }, [isAdmin, isSupport]);
-
-  const fetchUserTickets = async () => {
-    setLoading(true);
-    try {
-      const response = await api.get("/tickets", { params: { limit: 5 } });
-      if (response.data.success) {
-        setTickets(response.data.data.tickets);
+    if (isAdmin || isSupport) return;
+    let active = true;
+    const fetchUserTickets = async () => {
+      setLoading(true);
+      try {
+        const response = await api.get("/tickets", { params: { limit: 5 } });
+        if (active && response.data.success) {
+          setTickets(response.data.data.tickets);
+        }
+      } catch (error) {
+        console.error("Error fetching user tickets:", error);
+      } finally {
+        if (active) setLoading(false);
       }
-    } catch (error) {
-      console.error("Error fetching user tickets:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
+    };
+    fetchUserTickets();
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, isSupport]);
 
   // Compute status aggregates for normal users
   const openCount = tickets.filter(t => t.status === "pending").length;

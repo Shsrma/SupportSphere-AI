@@ -35,7 +35,7 @@ const protect = asyncHandler(async (req, res, next) => {
       // 5. Attach user to the request object
       req.user = currentUser;
       next();
-    } catch (error) {
+    } catch {
       return next(new AppError("Not authorized, token failed", 401));
     }
   }

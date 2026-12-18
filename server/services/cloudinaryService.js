@@ -4,7 +4,7 @@ let cloudinary = null;
 try {
   // Dynamically require cloudinary to prevent server crash if not installed
   cloudinary = require("cloudinary").v2;
-} catch (err) {
+} catch {
   console.warn("⚠️ [Cloudinary Service] cloudinary package is not installed. Will use local storage fallback.");
 }
 

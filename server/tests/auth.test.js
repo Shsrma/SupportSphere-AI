@@ -11,6 +11,13 @@ jest.mock("../services/smsService", () => ({
   isSmsConfigured: false,
 }));
 
+// Firebase token verification is mocked: each test decides what Google "signed"
+jest.mock("../services/firebaseAuthService", () => ({
+  isFirebaseConfigured: jest.fn(() => true),
+  verifyFirebaseIdToken: jest.fn(),
+}));
+const { verifyFirebaseIdToken } = require("../services/firebaseAuthService");
+
 beforeAll(async () => {
   process.env.JWT_SECRET = "test_jwt_secret_key_for_supportsphere_ai";
   const mongoUri = "mongodb://127.0.0.1:27017/support_sphere_test";
@@ -99,6 +106,27 @@ describe("Authentication API Endpoints", () => {
       const user = await User.findOne({ email: testEmail });
       expect(user).toBeDefined();
       expect(user.isVerified).toBe(true);
+    });
+
+    it("should not let isOAuth skip OTP or log into an existing account", async () => {
+      await User.create({
+        name: "Admin",
+        email: "admin@domain.com",
+        password: testPassword,
+        role: "⚡ god_admin",
+      });
+
+      const res = await request(app)
+        .post("/api/auth/register")
+        .send({
+          name: "Attacker",
+          email: "admin@domain.com",
+          password: testPassword,
+          isOAuth: true,
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.data?.token).toBeUndefined();
     });
 
     it("should reject registration with invalid or expired OTP", async () => {
@@ -205,6 +233,107 @@ describe("Authentication API Endpoints", () => {
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
+    });
+  });
+
+  describe("POST /api/auth/firebase", () => {
+    beforeEach(() => {
+      verifyFirebaseIdToken.mockReset();
+    });
+
+    it("should reject requests without an ID token", async () => {
+      const res = await request(app).post("/api/auth/firebase").send({ email: testEmail });
+
+      expect(res.status).toBe(400);
+      expect(verifyFirebaseIdToken).not.toHaveBeenCalled();
+    });
+
+    it("should reject an ID token that fails verification", async () => {
+      verifyFirebaseIdToken.mockRejectedValue(new Error("Firebase ID token has invalid signature"));
+
+      const res = await request(app).post("/api/auth/firebase").send({ idToken: "forged" });
+
+      expect(res.status).toBe(401);
+      expect(res.body.data?.token).toBeUndefined();
+    });
+
+    it("should sign in an existing user whose email the provider verified", async () => {
+      await User.create({ name: testName, email: testEmail, password: testPassword });
+      verifyFirebaseIdToken.mockResolvedValue({
+        uid: "uid-google-1",
+        email: testEmail,
+        email_verified: true,
+        name: testName,
+        firebase: { sign_in_provider: "google.com" },
+      });
+
+      const res = await request(app).post("/api/auth/firebase").send({ idToken: "valid" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.token).toBeDefined();
+      expect(res.body.data.user.email).toBe(testEmail);
+      expect(await User.countDocuments()).toBe(1);
+    });
+
+    it("should not link an unverified provider email to an existing account", async () => {
+      const existing = await User.create({ name: testName, email: testEmail, password: testPassword });
+      verifyFirebaseIdToken.mockResolvedValue({
+        uid: "uid-github-1",
+        email: testEmail,
+        email_verified: false,
+        firebase: { sign_in_provider: "github.com" },
+      });
+
+      const res = await request(app).post("/api/auth/firebase").send({ idToken: "valid" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.user.id).not.toBe(existing._id.toString());
+      expect(res.body.data.user.email).toBe("github_user_uid-github-1@supportsphere.ai");
+      expect(res.body.data.user.role).toBe("📁 verified_user");
+    });
+
+    it("should ignore a client-supplied email for social sign-in", async () => {
+      await User.create({ name: "Admin", email: "admin@domain.com", password: testPassword, role: "⚡ god_admin" });
+      verifyFirebaseIdToken.mockResolvedValue({
+        uid: "uid-google-2",
+        email: "attacker@domain.com",
+        email_verified: true,
+        firebase: { sign_in_provider: "google.com" },
+      });
+
+      const res = await request(app)
+        .post("/api/auth/firebase")
+        .send({ idToken: "valid", email: "admin@domain.com" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.user.email).toBe("attacker@domain.com");
+      expect(res.body.data.user.role).toBe("📁 verified_user");
+    });
+
+    it("should only accept SMS as a second factor when the phone is on that account", async () => {
+      await User.create({ name: testName, email: testEmail, password: testPassword, phoneNumber: "+919876543210" });
+      verifyFirebaseIdToken.mockResolvedValue({
+        uid: "uid-phone-1",
+        phone_number: "+15550001111",
+        firebase: { sign_in_provider: "phone" },
+      });
+
+      const wrongPhone = await request(app)
+        .post("/api/auth/firebase")
+        .send({ idToken: "valid", email: testEmail });
+      expect(wrongPhone.status).toBe(401);
+
+      verifyFirebaseIdToken.mockResolvedValue({
+        uid: "uid-phone-2",
+        phone_number: "+919876543210",
+        firebase: { sign_in_provider: "phone" },
+      });
+
+      const rightPhone = await request(app)
+        .post("/api/auth/firebase")
+        .send({ idToken: "valid", email: testEmail });
+      expect(rightPhone.status).toBe(200);
+      expect(rightPhone.body.data.user.email).toBe(testEmail);
     });
   });
 });

@@ -1,6 +1,6 @@
 import { useState, useContext, useEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AuthContext } from "../../context/AuthContext";
+import { AuthContext } from "../../context/auth-context";
 import api from "../../services/api";
 import { motion } from "framer-motion";
 import { toast } from "react-hot-toast";
@@ -13,8 +13,7 @@ const Register = () => {
     loginWithFirebaseSocial, 
     sendFirebaseSms, 
     verifyFirebaseSms, 
-    isAuthenticated, 
-    loading 
+    isAuthenticated
   } = useContext(AuthContext);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -91,7 +90,7 @@ const Register = () => {
       } else {
         toast.error(result.error || "Social authentication failed.", { id: "social-auth" });
       }
-    } catch (error) {
+    } catch {
       toast.error("Social identity sync failed.", { id: "social-auth" });
     } finally {
       setIsSubmitting(false);
@@ -101,7 +100,7 @@ const Register = () => {
   // Firebase SMS Handlers
   const handleSendMobileSms = async (e) => {
     e.preventDefault();
-    const cleanPhoneBody = otpPhoneBody.replace(/[\s\-\(\)]/g, "").replace(/^0+/, "");
+    const cleanPhoneBody = otpPhoneBody.replace(/[\s\-()]/g, "").replace(/^0+/, "");
     if (!cleanPhoneBody) {
       toast.error("Please enter your mobile number.");
       return;
@@ -166,7 +165,7 @@ const Register = () => {
     }
 
     // Email regex validation
-    const emailRegex = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/;
+    const emailRegex = /^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/;
     if (!emailRegex.test(email)) {
       toast.error("Please enter a valid email address.");
       return;
@@ -215,7 +214,7 @@ const Register = () => {
       return;
     }
 
-    const cleanPhoneBody = credPhoneBody.replace(/[\s\-\(\)]/g, "").replace(/^0+/, "");
+    const cleanPhoneBody = credPhoneBody.replace(/[\s\-()]/g, "").replace(/^0+/, "");
     const fullPhone = cleanPhoneBody ? (credCountryCode + cleanPhoneBody) : "";
 
     setIsSubmitting(true);
