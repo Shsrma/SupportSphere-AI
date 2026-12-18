@@ -94,7 +94,7 @@ const Login = () => {
         setCooldown(60);
         setOtp("");
         setUserPhone(result.phoneNumber || "");
-        toast.success("Credentials verified. Check your server console for the 2FA code!");
+        toast.success(result.message || "Credentials verified. Enter the code we sent you.");
       } else {
         toast.success(`Welcome back, ${result.user.name}!`);
         navigate(from, { replace: true });
@@ -255,7 +255,7 @@ const Login = () => {
     try {
       const response = await api.post("/auth/login", { email, password });
       if (response.data.success) {
-        toast.success("New 2FA code sent! Check your server console.");
+        toast.success(response.data.message || "New 2FA code sent!");
       }
     } catch (error) {
       toast.error(error.response?.data?.message || "Failed to resend code.");
@@ -275,7 +275,7 @@ const Login = () => {
       const response = await api.post("/auth/forgot-password", { email });
       if (response.data.success) {
         setForgotOtpSent(true);
-        toast.success("Verification code sent! Check your server console.");
+        toast.success(response.data.message || "Verification code sent!");
       }
     } catch (error) {
       toast.error(error.response?.data?.message || "Email address not found.");
@@ -907,7 +907,7 @@ const Login = () => {
                           maxLength={6}
                         />
                       </div>
-                      <p className="text-[10px] text-[#CBD5E1]/50 mt-1">Code valid for 50 seconds in server console</p>
+                      <p className="text-[10px] text-[#CBD5E1]/50 mt-1">Code valid for 5 minutes</p>
                     </div>
 
                     {/* New Password */}

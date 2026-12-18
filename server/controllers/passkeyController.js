@@ -7,10 +7,11 @@ const {
 
 const User = require("../models/User");
 const Passkey = require("../models/Passkey");
-const Otp = require("../models/Otp");
 const AppError = require("../utils/errorUtils");
 const asyncHandler = require("../utils/asyncHandler");
 const { sendSuccess } = require("../utils/responseHelper");
+const { issueOtp, getChallenge, clearOtp } = require("../services/otpService");
+const logger = require("../utils/logger");
 const jwt = require("jsonwebtoken");
 
 // RP details for WebAuthn. CLIENT_URL must be the exact origin the frontend is
@@ -51,37 +52,30 @@ const generateToken = (user) => {
 // @desc    Generate passkey registration options (for adding device credentials)
 // @route   GET /api/passkey/register-options
 // @access  Private
-const getRegisterOptions = asyncHandler(async (req, res, next) => {
+const getRegisterOptions = asyncHandler(async (req, res) => {
   const user = req.user;
-
-  // Retrieve user's existing passkeys
   const existingPasskeys = await Passkey.find({ userId: user._id });
 
   const options = await generateRegistrationOptions({
     rpName,
     rpID,
-    userID: user._id.toString(),
+    userID: Buffer.from(user._id.toString()),
     userName: user.email,
     userDisplayName: user.name,
+    attestationType: "none",
     // Prevent registering same authenticator twice
     excludeCredentials: existingPasskeys.map((pk) => ({
-      id: Buffer.from(pk.credentialID, "base64url"),
-      type: "public-key",
+      id: pk.credentialID,
       transports: pk.transports,
     })),
     authenticatorSelection: {
       residentKey: "preferred",
-      userVerification: "preferred",
-      // Allow internal platform keys (TouchID/FaceID/Hello) or security keys
+      // A passkey replaces the password, so require the biometric/PIN check
+      userVerification: "required",
     },
   });
 
-  // Store registration challenge temporarily in Otp collection
-  await Otp.deleteMany({ email: user.email });
-  await Otp.create({
-    email: user.email,
-    otp: options.challenge, // Save challenge
-  });
+  await issueOtp(user.email, "passkey_register", options.challenge);
 
   sendSuccess(res, "Registration options generated", options);
 });
@@ -91,24 +85,23 @@ const getRegisterOptions = asyncHandler(async (req, res, next) => {
 // @access  Private
 const verifyRegister = asyncHandler(async (req, res, next) => {
   const user = req.user;
-  const body = req.body;
 
-  // Retrieve saved challenge
-  const otpRecord = await Otp.findOne({ email: user.email }).sort({ createdAt: -1 });
-  if (!otpRecord || otpRecord.expiresAt < new Date()) {
+  const expectedChallenge = await getChallenge(user.email, "passkey_register");
+  if (!expectedChallenge) {
     return next(new AppError("Registration challenge expired or not found. Try again.", 400));
   }
+  await clearOtp(user.email, "passkey_register");
 
   let verification;
   try {
     verification = await verifyRegistrationResponse({
-      response: body,
-      expectedChallenge: otpRecord.otp,
+      response: req.body,
+      expectedChallenge,
       expectedOrigin: origin,
       expectedRPID: rpID,
     });
   } catch (error) {
-    console.error("Passkey verification error:", error);
+    logger.warn(`Passkey registration rejected for ${user.email}: ${error.message}`);
     return next(new AppError(`Passkey registration failed: ${error.message}`, 400));
   }
 
@@ -117,19 +110,16 @@ const verifyRegister = asyncHandler(async (req, res, next) => {
     return next(new AppError("Device registration verification failed.", 400));
   }
 
-  const { credentialID, credentialPublicKey, counter, credentialDeviceType } = registrationInfo;
+  const { credential, credentialDeviceType, credentialBackedUp } = registrationInfo;
 
-  // Save the new passkey credential linked to this user
   await Passkey.create({
     userId: user._id,
-    credentialID: Buffer.from(credentialID).toString("base64url"),
-    credentialPublicKey: Buffer.from(credentialPublicKey),
-    counter,
-    deviceType: credentialDeviceType || "Platform Authenticator",
+    credentialID: credential.id,
+    credentialPublicKey: Buffer.from(credential.publicKey),
+    counter: credential.counter,
+    transports: credential.transports || req.body?.response?.transports || [],
+    deviceType: credentialBackedUp ? "Synced passkey" : credentialDeviceType === "singleDevice" ? "Device-bound passkey" : "Passkey",
   });
-
-  // Clean up challenge
-  await Otp.deleteMany({ email: user.email });
 
   sendSuccess(res, "Passkey device registered successfully!", null);
 });
@@ -144,7 +134,7 @@ const getLoginOptions = asyncHandler(async (req, res, next) => {
     return next(new AppError("Email is required to request passkey challenges", 400));
   }
 
-  const user = await User.findOne({ email: email.toLowerCase().trim() });
+  const user = await User.findOne({ email: String(email).toLowerCase().trim() });
   if (!user) {
     return next(new AppError("Account not found with this email", 404));
   }
@@ -157,19 +147,13 @@ const getLoginOptions = asyncHandler(async (req, res, next) => {
   const options = await generateAuthenticationOptions({
     rpID,
     allowCredentials: userPasskeys.map((pk) => ({
-      id: Buffer.from(pk.credentialID, "base64url"),
-      type: "public-key",
+      id: pk.credentialID,
       transports: pk.transports,
     })),
-    userVerification: "preferred",
+    userVerification: "required",
   });
 
-  // Store login challenge temporarily in Otp collection
-  await Otp.deleteMany({ email: user.email });
-  await Otp.create({
-    email: user.email,
-    otp: options.challenge, // Save challenge
-  });
+  await issueOtp(user.email, "passkey_login", options.challenge);
 
   sendSuccess(res, "Login options generated", options);
 });
@@ -180,26 +164,29 @@ const getLoginOptions = asyncHandler(async (req, res, next) => {
 const verifyLogin = asyncHandler(async (req, res, next) => {
   const { email, credential } = req.body;
 
-  if (!email || !credential) {
+  if (!email || !credential || !credential.id) {
     return next(new AppError("Email and passkey credential response are required", 400));
   }
 
-  const user = await User.findOne({ email: email.toLowerCase().trim() });
+  const user = await User.findOne({ email: String(email).toLowerCase().trim() });
   if (!user) {
     return next(new AppError("User not found", 404));
   }
 
-  // Retrieve saved challenge
-  const otpRecord = await Otp.findOne({ email: user.email }).sort({ createdAt: -1 });
-  if (!otpRecord || otpRecord.expiresAt < new Date()) {
-    return next(new AppError("Authentication challenge expired or not found.", 400));
+  if (user.status === "suspended") {
+    return next(new AppError("Your account has been suspended. Please contact admin.", 403));
   }
 
-  // Retrieve the matching credential
-  const parsedCredId = credential.id;
+  // Challenges are single use: read it, then delete it before verifying
+  const expectedChallenge = await getChallenge(user.email, "passkey_login");
+  if (!expectedChallenge) {
+    return next(new AppError("Authentication challenge expired or not found.", 400));
+  }
+  await clearOtp(user.email, "passkey_login");
+
   const passkey = await Passkey.findOne({
     userId: user._id,
-    credentialID: parsedCredId,
+    credentialID: String(credential.id),
   });
 
   if (!passkey) {
@@ -210,18 +197,18 @@ const verifyLogin = asyncHandler(async (req, res, next) => {
   try {
     verification = await verifyAuthenticationResponse({
       response: credential,
-      expectedChallenge: otpRecord.otp,
+      expectedChallenge,
       expectedOrigin: origin,
       expectedRPID: rpID,
-      authenticator: {
-        credentialID: Buffer.from(passkey.credentialID, "base64url"),
-        credentialPublicKey: passkey.credentialPublicKey,
+      credential: {
+        id: passkey.credentialID,
+        publicKey: new Uint8Array(passkey.credentialPublicKey),
         counter: passkey.counter,
         transports: passkey.transports,
       },
     });
   } catch (error) {
-    console.error("Passkey authentication error:", error);
+    logger.warn(`Passkey login rejected for ${user.email}: ${error.message}`);
     return next(new AppError(`Biometric verification failed: ${error.message}`, 400));
   }
 
@@ -230,22 +217,15 @@ const verifyLogin = asyncHandler(async (req, res, next) => {
     return next(new AppError("Device login verification failed.", 400));
   }
 
-  // Update signature counter
+  // Update signature counter (detects cloned authenticators)
   passkey.counter = authenticationInfo.newCounter;
   await passkey.save();
 
-  // Clean up challenge
-  await Otp.deleteMany({ email: user.email });
-
-  // Update last login
   user.lastLogin = new Date();
   await user.save({ validateBeforeSave: false });
 
-  // Generate session token
-  const token = generateToken(user);
-
   sendSuccess(res, "Biometric authentication successful", {
-    token,
+    token: generateToken(user),
     user: {
       id: user._id,
       name: user.name,

@@ -283,8 +283,20 @@ MONGO_URI=
 JWT_SECRET=
 JWT_EXPIRE=7d
 
-EMAIL_USER=
-EMAIL_PASS=
+# Email OTPs. For Gmail, GMAIL_PASS must be a 16-character App Password
+# (Google Account > Security > 2-Step Verification > App passwords), not your
+# normal password. Any other SMTP provider works via SMTP_HOST/SMTP_PORT/
+# SMTP_USER/SMTP_PASS (+ optional MAIL_FROM). In production, a missing or
+# rejected mail config makes the request fail instead of pretending to send.
+GMAIL_USER=
+GMAIL_PASS=
+
+# SMS OTPs for login 2FA and password reset (optional; email always works).
+# Numbers must be stored with country code, e.g. +919876543210. A Twilio trial
+# account can only text numbers you have verified in the Twilio console.
+TWILIO_ACCOUNT_SID=
+TWILIO_AUTH_TOKEN=
+TWILIO_PHONE_NUMBER=
 
 GEMINI_API_KEY=
 

@@ -1,123 +1,63 @@
 const nodemailer = require("nodemailer");
+const logger = require("../utils/logger");
+
+// Gmail needs an App Password (Google Account > Security > 2-Step Verification > App passwords),
+// not the normal account password. Any other SMTP provider can be used via SMTP_*.
+const getSmtpConfig = () => {
+  const user = process.env.SMTP_USER || process.env.GMAIL_USER;
+  const pass = (process.env.SMTP_PASS || process.env.GMAIL_PASS || "").replace(/\s+/g, "");
+  const host = process.env.SMTP_HOST || (process.env.GMAIL_USER ? "smtp.gmail.com" : null);
+  if (!host || !user || !pass) {
+    return null;
+  }
+  const port = Number(process.env.SMTP_PORT) || 587;
+  return { host, port, secure: port === 465, auth: { user, pass } };
+};
+
+let transporter = null;
+const getTransporter = () => {
+  const config = getSmtpConfig();
+  if (!config) return null;
+  if (!transporter) transporter = nodemailer.createTransport(config);
+  return transporter;
+};
+
+const isEmailConfigured = () => Boolean(getSmtpConfig());
 
 /**
- * Sends a real or simulated email.
- * Fallback representation outputs email formatted to server console when SMTP configs are absent.
+ * Sends an email through the configured SMTP account. Throws if sending fails, so callers
+ * never report a code as "sent" when it wasn't. Without SMTP config, outside production,
+ * the message is printed to the server console instead.
  */
 const sendEmail = async ({ to, subject, html, text }) => {
-  let transporter = null;
-  let sentInfo = null;
+  const smtp = getTransporter();
 
-  // 1. Try Gmail SMTP
-  if (process.env.GMAIL_USER && process.env.GMAIL_PASS) {
-    try {
-      transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 587,
-        secure: false,
-        auth: {
-          user: process.env.GMAIL_USER,
-          pass: process.env.GMAIL_PASS,
-        },
-      });
-
-      sentInfo = await transporter.sendMail({
-        from: `"SupportSphere AI" <${process.env.GMAIL_USER}>`,
-        to,
-        subject,
-        text: text || subject,
-        html,
-      });
-
-      console.log(`✉️ [Mail Sent via Gmail] Message ID: ${sentInfo.messageId} to ${to}`);
-      return sentInfo;
-    } catch (error) {
-      console.error("❌ [Gmail SMTP Error] Failed to send email via Gmail:", error.message);
-    }
-  }
-
-  // 2. Try Outlook SMTP (as fallback or if Gmail not configured)
-  if (process.env.OUTLOOK_USER && process.env.OUTLOOK_PASS) {
-    try {
-      transporter = nodemailer.createTransport({
-        host: "smtp-mail.outlook.com",
-        port: 587,
-        secure: false,
-        auth: {
-          user: process.env.OUTLOOK_USER,
-          pass: process.env.OUTLOOK_PASS,
-        },
-      });
-
-      sentInfo = await transporter.sendMail({
-        from: `"SupportSphere AI" <${process.env.OUTLOOK_USER}>`,
-        to,
-        subject,
-        text: text || subject,
-        html,
-      });
-
-      console.log(`✉️ [Mail Sent via Outlook] Message ID: ${sentInfo.messageId} to ${to}`);
-      return sentInfo;
-    } catch (error) {
-      console.error("❌ [Outlook SMTP Error] Failed to send email via Outlook:", error.message);
-    }
-  }
-
-  // 3. Try Ethereal Test Account (if both SMTP providers are unconfigured or failed)
-  try {
-    const testAccount = await nodemailer.createTestAccount();
-    transporter = nodemailer.createTransport({
-      host: "smtp.ethereal.email",
-      port: 587,
-      secure: false,
-      auth: {
-        user: testAccount.user,
-        pass: testAccount.pass,
-      },
-    });
-    
-    sentInfo = await transporter.sendMail({
-      from: '"SupportSphere AI" <no-reply@supportsphere.ai>',
+  if (smtp) {
+    const fromAddress = process.env.MAIL_FROM || getSmtpConfig().auth.user;
+    const info = await smtp.sendMail({
+      from: `"SupportSphere AI" <${fromAddress}>`,
       to,
       subject,
       text: text || subject,
       html,
     });
-
-    console.log(`📧 [Ethereal Mail] Created temporary developer test account and sent email.`);
-    console.log(`✉️ [Mail Sent via Ethereal] Message ID: ${sentInfo.messageId} to ${to}`);
-    
-    const testUrl = nodemailer.getTestMessageUrl(sentInfo);
-    if (testUrl) {
-      console.log(`\n🔗 [ETHEREAL EMAIL] View sent email at: ${testUrl}\n`);
-    }
-    return sentInfo;
-  } catch {
-    console.warn("⚠️ [Mailer Warning] Failed to create Ethereal account, falling back to local console simulator.");
+    logger.info(`✉️ [Mail Sent] Message ID: ${info.messageId} to ${to}`);
+    return { delivered: true, messageId: info.messageId };
   }
 
-  // Beautiful Console Fallback box for local developer visibility
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Email is not configured: set GMAIL_USER/GMAIL_PASS or SMTP_HOST/SMTP_USER/SMTP_PASS");
+  }
+
   const separator = "═".repeat(65);
-  const thinSeparator = "─".repeat(65);
-  
-  // Basic HTML parser for console readability
-  let cleanedText = text || html
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "") // strip styles
-    .replace(/<[^>]+>/g, " ")                       // strip tags
-    .replace(/\s+/g, " ")                            // clean spacing
-    .trim();
-
   console.log(`\n${separator}`);
-  console.log(`📧  [LOCAL EMAIL SERVICE SIMULATOR]`);
+  console.log(`📧  [EMAIL NOT CONFIGURED - CONSOLE ONLY]`);
   console.log(`    To:      ${to}`);
-  console.log(`    From:    SupportSphere AI <no-reply@supportsphere.ai>`);
   console.log(`    Subject: ${subject}`);
-  console.log(thinSeparator);
-  console.log(`    Body:\n\n    ${cleanedText}`);
+  console.log(`    Body:    ${text || subject}`);
   console.log(`${separator}\n`);
-
-  return { simulated: true, to, subject };
+  return { delivered: false };
 };
 
 module.exports = sendEmail;
+module.exports.isEmailConfigured = isEmailConfigured;

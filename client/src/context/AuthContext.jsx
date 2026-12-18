@@ -76,7 +76,8 @@ export const AuthProvider = ({ children }) => {
         setLoading(false);
         return { 
           success: true, 
-          requires2FA: true, 
+          requires2FA: true,
+          message: response.data.message,
           email: response.data.data.email,
           phoneNumber: response.data.data.phoneNumber 
         };

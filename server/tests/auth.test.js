@@ -5,11 +5,12 @@ const User = require("../models/User");
 const Otp = require("../models/Otp");
 
 // Mock external services to prevent side effects
-jest.mock("../services/emailService", () => jest.fn().mockResolvedValue({ success: true }));
+jest.mock("../services/emailService", () => jest.fn().mockResolvedValue({ delivered: true }));
 jest.mock("../services/smsService", () => ({
-  sendSms: jest.fn().mockResolvedValue({ success: true }),
+  sendSms: jest.fn().mockResolvedValue({ delivered: false }),
   isSmsConfigured: false,
 }));
+const sendEmail = require("../services/emailService");
 
 // Firebase token verification is mocked: each test decides what Google "signed"
 jest.mock("../services/firebaseAuthService", () => ({
@@ -49,12 +50,23 @@ describe("Authentication API Endpoints", () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(res.body.message).toContain("Verification code sent");
+      expect(res.body.message).toContain("Code sent to your email");
 
       // Verify OTP was stored in the database
-      const otpRecord = await Otp.findOne({ email: testEmail });
+      const otpRecord = await Otp.findOne({ email: testEmail, purpose: "signup" });
       expect(otpRecord).toBeDefined();
-      expect(otpRecord.otp).toHaveLength(6);
+      expect(otpRecord.otp).toMatch(/^\d{6}$/);
+    });
+
+    it("should report an error instead of success when the email cannot be sent", async () => {
+      sendEmail.mockRejectedValueOnce(new Error("535 Username and Password not accepted"));
+
+      const res = await request(app)
+        .post("/api/auth/send-otp")
+        .send({ email: testEmail });
+
+      expect(res.status).toBe(502);
+      expect(res.body.success).toBe(false);
     });
 
     it("should return 400 if user with email already exists", async () => {
@@ -202,6 +214,7 @@ describe("Authentication API Endpoints", () => {
       const testOtp = "123456";
       await Otp.create({
         email: testEmail,
+        purpose: "login_2fa",
         otp: testOtp,
       });
 
@@ -221,6 +234,7 @@ describe("Authentication API Endpoints", () => {
     it("should reject verification with incorrect 2FA OTP", async () => {
       await Otp.create({
         email: testEmail,
+        purpose: "login_2fa",
         otp: "111111",
       });
 
@@ -233,6 +247,35 @@ describe("Authentication API Endpoints", () => {
 
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
+    });
+
+    it("should not accept a code issued for another purpose (e.g. a passkey challenge)", async () => {
+      // Passkey challenges are returned to the browser, so anyone could read one
+      await Otp.create({ email: testEmail, purpose: "passkey_login", otp: "public-challenge" });
+      await Otp.create({ email: testEmail, purpose: "password_reset", otp: "333333" });
+
+      const challengeRes = await request(app)
+        .post("/api/auth/verify-2fa")
+        .send({ email: testEmail, otp: "public-challenge" });
+      expect(challengeRes.status).toBe(400);
+
+      const resetCodeRes = await request(app)
+        .post("/api/auth/verify-2fa")
+        .send({ email: testEmail, otp: "333333" });
+      expect(resetCodeRes.status).toBe(400);
+    });
+
+    it("should burn the code after 5 wrong attempts so it can't be brute-forced", async () => {
+      await Otp.create({ email: testEmail, purpose: "login_2fa", otp: "444444" });
+
+      for (let i = 0; i < 5; i++) {
+        await request(app).post("/api/auth/verify-2fa").send({ email: testEmail, otp: "000000" });
+      }
+
+      const res = await request(app)
+        .post("/api/auth/verify-2fa")
+        .send({ email: testEmail, otp: "444444" });
+      expect(res.status).toBe(400);
     });
   });
 

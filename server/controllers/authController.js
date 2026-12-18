@@ -1,14 +1,52 @@
 const User = require("../models/User");
-const Otp = require("../models/Otp");
 const AppError = require("../utils/errorUtils");
 const asyncHandler = require("../utils/asyncHandler");
 const { sendSuccess } = require("../utils/responseHelper");
 const sendEmail = require("../services/emailService");
 const { sendSms } = require("../services/smsService");
+const { issueOtp, consumeOtp } = require("../services/otpService");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const { isFirebaseConfigured, verifyFirebaseIdToken } = require("../services/firebaseAuthService");
 const logger = require("../utils/logger");
+
+const codeEmailHtml = ({ title, color, intro, code, note }) => `
+  <div style="font-family: sans-serif; max-width: 500px; padding: 20px; border: 1px solid #334155; border-radius: 10px; background-color: #0F172A; color: #F8FAFC;">
+    <h2 style="color: ${color}; font-weight: bold; margin-bottom: 20px;">${title}</h2>
+    <p style="font-size: 14px; color: #CBD5E1;">${intro}</p>
+    <div style="font-size: 32px; font-weight: bold; letter-spacing: 4px; text-align: center; margin: 30px 0; color: #22D3EE;">${code}</div>
+    <p style="font-size: 11px; color: #64748B;">${note}</p>
+  </div>
+`;
+
+// Emails the code (required) and texts it when a phone number is on file (best effort).
+const deliverCode = async ({ email, phone, subject, label, code, emailParts }) => {
+  if (process.env.NODE_ENV !== "production") {
+    logger.info(`📨 [DEV ONLY] ${label} code for ${email}: ${code}`);
+  }
+
+  const message = `Your SupportSphere AI ${label} code is: ${code}. It is valid for 5 minutes. Never share it.`;
+  let emailResult;
+  try {
+    emailResult = await sendEmail({
+      to: email,
+      subject,
+      html: codeEmailHtml({ ...emailParts, code }),
+      text: message,
+    });
+  } catch (error) {
+    logger.error(`Failed to email ${label} code to ${email}: ${error.message}`);
+    throw new AppError("We couldn't send the verification email right now. Please try again shortly.", 502);
+  }
+
+  const smsResult = phone ? await sendSms({ to: phone, body: message }) : { delivered: false };
+  return { emailDelivered: emailResult.delivered !== false, smsDelivered: smsResult.delivered === true };
+};
+
+const deliveryMessage = ({ emailDelivered, smsDelivered }) => {
+  if (!emailDelivered) return "Email is not configured on this server; the code was printed to the server console.";
+  return smsDelivered ? "Code sent to your email and mobile number." : "Code sent to your email.";
+};
 
 /**
  * Generate a JWT token containing userId, role, and email.
@@ -71,35 +109,21 @@ const sendOtp = asyncHandler(async (req, res, next) => {
     return next(new AppError("User with this email already exists", 400));
   }
 
-  // Generate 6-digit random code
-  const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-
-  // Store OTP in database (Delete old ones for the same email first)
-  await Otp.deleteMany({ email });
-  await Otp.create({
+  const code = await issueOtp(email, "signup");
+  const delivery = await deliverCode({
     email,
-    otp: generatedOtp,
-  });
-
-  // Log to console/file for development verification (5 minutes validity)
-  logger.info(`📨 [OTP SIGNUP LOG] Code for ${email} is: ${generatedOtp} (Valid for 5 minutes)`);
-
-  // Send email (triggers real sending or console logging fallback)
-  await sendEmail({
-    to: email,
     subject: "Verify Your Account - SupportSphere AI Registration",
-    html: `
-      <div style="font-family: sans-serif; max-width: 500px; padding: 20px; border: 1px solid #334155; border-radius: 10px; background-color: #0F172A; color: #F8FAFC;">
-        <h2 style="color: #2563EB; font-weight: bold; margin-bottom: 20px;">Welcome to SupportSphere AI</h2>
-        <p style="font-size: 14px; color: #CBD5E1;">Thank you for registering. Use the 6-digit verification code below to verify your email address:</p>
-        <div style="font-size: 32px; font-weight: bold; letter-spacing: 4px; text-align: center; margin: 30px 0; color: #22D3EE;">${generatedOtp}</div>
-        <p style="font-size: 11px; color: #64748B;">This code is valid for exactly 5 minutes and cannot be reused.</p>
-      </div>
-    `,
-    text: `Your SupportSphere AI verification code is: ${generatedOtp}. It is valid for exactly 5 minutes.`
+    label: "verification",
+    code,
+    emailParts: {
+      title: "Welcome to SupportSphere AI",
+      color: "#2563EB",
+      intro: "Thank you for registering. Use the 6-digit verification code below to verify your email address:",
+      note: "This code is valid for 5 minutes and can only be used once.",
+    },
   });
 
-  sendSuccess(res, "Verification code sent successfully. Check your email or local server console!", { email });
+  sendSuccess(res, deliveryMessage(delivery), { email });
 });
 
 // @desc    Register a new user (with OTP verification)
@@ -113,8 +137,7 @@ const registerUser = asyncHandler(async (req, res, next) => {
   }
 
   // 1. Verify OTP first
-  const otpRecord = await Otp.findOne({ email }).sort({ createdAt: -1 });
-  if (!otpRecord || otpRecord.otp !== otp || otpRecord.expiresAt < new Date()) {
+  if (!(await consumeOtp(email, "signup", otp))) {
     return next(new AppError("Invalid or expired verification code (5m limit)", 400));
   }
 
@@ -133,8 +156,6 @@ const registerUser = asyncHandler(async (req, res, next) => {
     phoneNumber: phoneNumber || "",
     isVerified: true, // Verified by the OTP match above
   });
-
-  await Otp.deleteMany({ email });
 
   sendSuccess(res, "User registered successfully", buildAuthPayload(user), 201);
 });
@@ -256,43 +277,22 @@ const loginUser = asyncHandler(async (req, res, next) => {
     return next(new AppError("Invalid credentials", 401));
   }
 
-  // Generate 2FA code (5m validity)
-  const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-
-  // Save to OTP database
-  await Otp.deleteMany({ email });
-  await Otp.create({
-    email,
-    otp: generatedOtp,
-  });
-
-  // Log to console/file for local testing
-  logger.info(`📨 [OTP 2FA LOGIN LOG] Code for ${email} is: ${generatedOtp} (Valid for 5 minutes)`);
-
-  // Send 2FA email
-  await sendEmail({
-    to: email,
+  const code = await issueOtp(user.email, "login_2fa");
+  const delivery = await deliverCode({
+    email: user.email,
+    phone: user.phoneNumber,
     subject: "2-Factor Authentication Code - SupportSphere AI Login",
-    html: `
-      <div style="font-family: sans-serif; max-width: 500px; padding: 20px; border: 1px solid #334155; border-radius: 10px; background-color: #0F172A; color: #F8FAFC;">
-        <h2 style="color: #7C3AED; font-weight: bold; margin-bottom: 20px;">2-Factor Security Challenge</h2>
-        <p style="font-size: 14px; color: #CBD5E1;">A sign-in request was made to your account. Use this security verification code to complete your login:</p>
-        <div style="font-size: 32px; font-weight: bold; letter-spacing: 4px; text-align: center; margin: 30px 0; color: #C084FC;">${generatedOtp}</div>
-        <p style="font-size: 11px; color: #64748B;">This code is valid for exactly 5 minutes. If you did not initiate this login request, please change your password immediately.</p>
-      </div>
-    `,
-    text: `Your SupportSphere AI 2-Factor Authentication code is: ${generatedOtp}. It is valid for exactly 5 minutes.`
+    label: "login",
+    code,
+    emailParts: {
+      title: "2-Factor Security Challenge",
+      color: "#7C3AED",
+      intro: "A sign-in request was made to your account. Use this security verification code to complete your login:",
+      note: "This code is valid for 5 minutes. If you did not try to sign in, change your password immediately.",
+    },
   });
 
-  // Send 2FA SMS if phone number exists
-  if (user.phoneNumber) {
-    await sendSms({
-      to: user.phoneNumber,
-      body: `Your SupportSphere AI 2-Factor Authentication code is: ${generatedOtp}. It is valid for exactly 5 minutes.`
-    });
-  }
-
-  sendSuccess(res, "Credentials verified. Two-factor authentication code sent to email or local console.", {
+  sendSuccess(res, `Credentials verified. ${deliveryMessage(delivery)}`, {
     requires2FA: true,
     email: user.email,
     phoneNumber: user.phoneNumber || null,
@@ -309,14 +309,13 @@ const verify2Fa = asyncHandler(async (req, res, next) => {
     return next(new AppError("Email and OTP code are required", 400));
   }
 
-  // 1. Verify 2FA OTP code
-  const otpRecord = await Otp.findOne({ email }).sort({ createdAt: -1 });
-  if (!otpRecord || otpRecord.otp !== otp || otpRecord.expiresAt < new Date()) {
+  // 1. Verify 2FA OTP code (single use, limited attempts)
+  if (!(await consumeOtp(email, "login_2fa", otp))) {
     return next(new AppError("Invalid or expired 2FA verification code (5m limit)", 400));
   }
 
   // 2. Fetch User profile
-  const user = await User.findOne({ email });
+  const user = await User.findOne({ email: String(email).toLowerCase().trim() });
   if (!user) {
     return next(new AppError("User account not found", 404));
   }
@@ -325,9 +324,6 @@ const verify2Fa = asyncHandler(async (req, res, next) => {
   if (user.status === "suspended") {
     return next(new AppError("Your account has been suspended. Please contact admin.", 403));
   }
-
-  // 3. Clean up OTP
-  await Otp.deleteMany({ email });
 
   // 4. Update lastLogin timestamp
   user.lastLogin = new Date();
@@ -363,43 +359,22 @@ const forgotPassword = asyncHandler(async (req, res, next) => {
     return next(new AppError("No account found with this email address", 404));
   }
 
-  // Generate 6-digit random code (5m validity)
-  const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-
-  // Store in Otp database
-  await Otp.deleteMany({ email });
-  await Otp.create({
-    email,
-    otp: generatedOtp,
-  });
-
-  // Log to console/file for development verification
-  logger.info(`📨 [OTP PASSWORD RESET LOG] Code for ${email} is: ${generatedOtp} (Valid for 5 minutes)`);
-
-  // Send reset email
-  await sendEmail({
-    to: email,
+  const code = await issueOtp(user.email, "password_reset");
+  const delivery = await deliverCode({
+    email: user.email,
+    phone: user.phoneNumber,
     subject: "Reset Your Password - SupportSphere AI",
-    html: `
-      <div style="font-family: sans-serif; max-width: 500px; padding: 20px; border: 1px solid #334155; border-radius: 10px; background-color: #0F172A; color: #F8FAFC;">
-        <h2 style="color: #EF4444; font-weight: bold; margin-bottom: 20px;">Password Reset Request</h2>
-        <p style="font-size: 14px; color: #CBD5E1;">We received a request to reset your password. Use the following code to complete the recovery process:</p>
-        <div style="font-size: 32px; font-weight: bold; letter-spacing: 4px; text-align: center; margin: 30px 0; color: #FCA5A5;">${generatedOtp}</div>
-        <p style="font-size: 11px; color: #64748B;">This code is valid for exactly 5 minutes. If you did not request a password reset, you can safely ignore this email.</p>
-      </div>
-    `,
-    text: `Your SupportSphere AI password recovery code is: ${generatedOtp}. It is valid for exactly 5 minutes.`
+    label: "password reset",
+    code,
+    emailParts: {
+      title: "Password Reset Request",
+      color: "#EF4444",
+      intro: "We received a request to reset your password. Use the following code to complete the recovery process:",
+      note: "This code is valid for 5 minutes. If you did not request a password reset, you can safely ignore this email.",
+    },
   });
 
-  // Send reset SMS if phone number exists
-  if (user.phoneNumber) {
-    await sendSms({
-      to: user.phoneNumber,
-      body: `Your SupportSphere AI password recovery code is: ${generatedOtp}. It is valid for exactly 5 minutes.`
-    });
-  }
-
-  sendSuccess(res, "Password reset verification code sent successfully.", { email });
+  sendSuccess(res, deliveryMessage(delivery), { email });
 });
 
 // @desc    Reset Password - Verify code and update password
@@ -412,14 +387,13 @@ const resetPassword = asyncHandler(async (req, res, next) => {
     return next(new AppError("Email, verification code, and new password are required", 400));
   }
 
-  // 1. Verify OTP code
-  const otpRecord = await Otp.findOne({ email }).sort({ createdAt: -1 });
-  if (!otpRecord || otpRecord.otp !== otp || otpRecord.expiresAt < new Date()) {
+  // 1. Verify OTP code (single use, limited attempts)
+  if (!(await consumeOtp(email, "password_reset", otp))) {
     return next(new AppError("Invalid or expired verification code (5m limit)", 400));
   }
 
   // 2. Fetch User profile
-  const user = await User.findOne({ email });
+  const user = await User.findOne({ email: String(email).toLowerCase().trim() });
   if (!user) {
     return next(new AppError("User account not found", 404));
   }
@@ -427,9 +401,6 @@ const resetPassword = asyncHandler(async (req, res, next) => {
   // 3. Update password (hashes automatically via pre-save hook in User.js)
   user.password = newPassword;
   await user.save();
-
-  // 4. Clean up OTP
-  await Otp.deleteMany({ email });
 
   sendSuccess(res, "Password reset successfully. You can now sign in with your new password.", null);
 });

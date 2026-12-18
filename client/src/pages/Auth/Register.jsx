@@ -177,7 +177,7 @@ const Register = () => {
       if (response.data.success) {
         setOtpSent(true);
         setCooldown(60);
-        toast.success("Verification code sent! Check your server console terminal.");
+        toast.success(response.data.message || "Verification code sent! Check your email.");
       }
     } catch (error) {
       const message = error.response?.data?.message || "Failed to send verification code.";
