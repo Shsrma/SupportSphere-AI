@@ -7,9 +7,17 @@ const asyncHandler = require("../utils/asyncHandler");
 const { sendSuccess } = require("../utils/responseHelper");
 const { analyzeTicket } = require("../services/geminiService");
 const { uploadToCloudinary } = require("../services/cloudinaryService");
+const { ROLES, ROLE_PERMISSIONS } = require("../middleware/roleMiddleware");
 
 // Treat user search text literally instead of as a regular expression
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Staff who actually work the ticket queue (not just "not a basic user" - e.g. AI
+// Reviewer/Analytics Manager/Organization Manager hold other staff permissions but
+// none of them grant ticket access, so they must stay scoped like regular users).
+const canManageAllTickets = (user) =>
+  user.role === ROLES.GOD_ADMIN ||
+  (ROLE_PERMISSIONS[user.role] || []).includes("respond_to_complaints");
 
 // @desc    Create a new support ticket
 // @route   POST /api/tickets
@@ -78,7 +86,7 @@ const getTickets = asyncHandler(async (req, res, next) => {
   const conditions = [];
 
   // Enforce role-based viewing boundaries (include tickets where user is a creator or collaborator)
-  if (req.user.role === "📁 verified_user" || req.user.role === "🔹 guest_user") {
+  if (!canManageAllTickets(req.user)) {
     conditions.push({
       $or: [{ createdBy: req.user._id }, { collaborators: req.user._id }],
     });
@@ -143,7 +151,7 @@ const getTicketById = asyncHandler(async (req, res, next) => {
 
   // Enforce resource protection boundaries (allow creators and collaborators)
   if (
-    ["📁 verified_user", "🔹 guest_user"].includes(req.user.role) &&
+    !canManageAllTickets(req.user) &&
     ticket.createdBy._id.toString() !== req.user._id.toString() &&
     !ticket.collaborators.some((c) => c._id.toString() === req.user._id.toString())
   ) {
@@ -168,7 +176,7 @@ const updateTicket = asyncHandler(async (req, res, next) => {
   const originalAssignedTo = ticket.assignedTo ? ticket.assignedTo.toString() : null;
 
   const isCreator = ticket.createdBy.toString() === req.user._id.toString();
-  const isAdminOrSupport = !["📁 verified_user", "🔹 guest_user"].includes(req.user.role);
+  const isAdminOrSupport = canManageAllTickets(req.user);
 
   // If standard user, they can only edit their OWN tickets (or tickets they collaborate on)
   if (!isAdminOrSupport) {
@@ -295,7 +303,7 @@ const addComment = asyncHandler(async (req, res, next) => {
 
   // Verify access authorization (allow creator and collaborators)
   if (
-    ["📁 verified_user", "🔹 guest_user"].includes(req.user.role) &&
+    !canManageAllTickets(req.user) &&
     ticket.createdBy.toString() !== req.user._id.toString() &&
     !ticket.collaborators.some((c) => c.toString() === req.user._id.toString())
   ) {
@@ -325,7 +333,7 @@ const addComment = asyncHandler(async (req, res, next) => {
   await comment.populate("userId", "name email role avatar");
 
   // Automatically mark ticket as 'in_progress' if support replies, or update timestamps
-  if (!["📁 verified_user", "🔹 guest_user"].includes(req.user.role) && ticket.status === "pending") {
+  if (canManageAllTickets(req.user) && ticket.status === "pending") {
     ticket.status = "in_progress";
     await ticket.save();
   } else {
@@ -372,7 +380,7 @@ const getComments = asyncHandler(async (req, res, next) => {
 
   // Verify access authorization (allow creator and collaborators)
   if (
-    ["📁 verified_user", "🔹 guest_user"].includes(req.user.role) &&
+    !canManageAllTickets(req.user) &&
     ticket.createdBy.toString() !== req.user._id.toString() &&
     !ticket.collaborators.some((c) => c.toString() === req.user._id.toString())
   ) {
@@ -399,7 +407,7 @@ const addCollaborator = asyncHandler(async (req, res, next) => {
 
   // Only the ticket creator or admins/support can add collaborators
   const isCreator = ticket.createdBy.toString() === req.user._id.toString();
-  const isAdminOrSupport = !["📁 verified_user", "🔹 guest_user"].includes(req.user.role);
+  const isAdminOrSupport = canManageAllTickets(req.user);
 
   if (!isCreator && !isAdminOrSupport) {
     return next(new AppError("Not authorized to add collaborators to this ticket", 403));
@@ -457,7 +465,7 @@ const removeCollaborator = asyncHandler(async (req, res, next) => {
 
   // Only the ticket creator or admins/support can remove collaborators
   const isCreator = ticket.createdBy.toString() === req.user._id.toString();
-  const isAdminOrSupport = !["📁 verified_user", "🔹 guest_user"].includes(req.user.role);
+  const isAdminOrSupport = canManageAllTickets(req.user);
 
   if (!isCreator && !isAdminOrSupport) {
     return next(new AppError("Not authorized to remove collaborators from this ticket", 403));

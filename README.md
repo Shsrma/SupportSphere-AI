@@ -293,6 +293,11 @@ GEMINI_API_KEY=
 # the Firebase ID token the client sends to POST /api/auth/firebase.
 FIREBASE_PROJECT_ID=
 
+# Exact origin the frontend is served from (e.g. https://supportsphere.vercel.app).
+# WebAuthn passkeys are bound to this origin; defaults to http://localhost:5173
+# if unset, so passkey login only works locally until this is set in production.
+CLIENT_URL=
+
 CLOUDINARY_CLOUD_NAME=
 CLOUDINARY_API_KEY=
 CLOUDINARY_API_SECRET=

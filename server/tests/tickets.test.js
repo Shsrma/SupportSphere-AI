@@ -35,8 +35,8 @@ afterAll(async () => {
 });
 
 describe("Tickets API Endpoints", () => {
-  let verifiedUser, otherUser, supportAgent;
-  let verifiedToken, otherToken, supportToken;
+  let verifiedUser, otherUser, supportAgent, aiReviewer;
+  let verifiedToken, otherToken, supportToken, aiReviewerToken;
 
   beforeEach(async () => {
     await User.deleteMany({});
@@ -70,6 +70,17 @@ describe("Tickets API Endpoints", () => {
       isVerified: true,
     });
     supportToken = jwt.sign({ userId: supportAgent._id, role: supportAgent.role, email: supportAgent.email }, process.env.JWT_SECRET, { expiresIn: "1h" });
+
+    // AI Reviewer only has "review_ai_suggestions" permissions (see roleMiddleware.js) -
+    // it must never get the broad ticket-queue access support staff get.
+    aiReviewer = await User.create({
+      name: "AI Reviewer",
+      email: "reviewer@domain.com",
+      password: "Password123!",
+      role: "🤖 ai_reviewer",
+      isVerified: true,
+    });
+    aiReviewerToken = jwt.sign({ userId: aiReviewer._id, role: aiReviewer.role, email: aiReviewer.email }, process.env.JWT_SECRET, { expiresIn: "1h" });
   });
 
   describe("POST /api/tickets", () => {
@@ -152,6 +163,55 @@ describe("Tickets API Endpoints", () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.tickets).toHaveLength(2);
     });
+
+    it("should restrict roles without ticket-queue permissions (e.g. AI Reviewer) to their own tickets", async () => {
+      // AI Reviewer created none of the seeded tickets, so it should see none of them -
+      // not the whole queue, even though it isn't a plain verified_user/guest_user.
+      const res = await request(app)
+        .get("/api/tickets")
+        .set("Authorization", `Bearer ${aiReviewerToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.tickets).toHaveLength(0);
+    });
+  });
+
+  describe("GET /api/tickets/:id and POST /:id/comments", () => {
+    let ticket;
+
+    beforeEach(async () => {
+      ticket = await Ticket.create({
+        title: "Someone Else's Ticket",
+        description: "Private issue",
+        createdBy: otherUser._id,
+      });
+    });
+
+    it("should let support agents view and comment on a ticket they didn't create", async () => {
+      const getRes = await request(app)
+        .get(`/api/tickets/${ticket._id}`)
+        .set("Authorization", `Bearer ${supportToken}`);
+      expect(getRes.status).toBe(200);
+
+      const commentRes = await request(app)
+        .post(`/api/tickets/${ticket._id}/comments`)
+        .set("Authorization", `Bearer ${supportToken}`)
+        .send({ message: "Looking into this." });
+      expect(commentRes.status).toBe(201);
+    });
+
+    it("should block AI Reviewer from viewing or commenting on a ticket it doesn't own", async () => {
+      const getRes = await request(app)
+        .get(`/api/tickets/${ticket._id}`)
+        .set("Authorization", `Bearer ${aiReviewerToken}`);
+      expect(getRes.status).toBe(403);
+
+      const commentRes = await request(app)
+        .post(`/api/tickets/${ticket._id}/comments`)
+        .set("Authorization", `Bearer ${aiReviewerToken}`)
+        .send({ message: "Should not be allowed." });
+      expect(commentRes.status).toBe(403);
+    });
   });
 
   describe("PUT /api/tickets/:id", () => {
@@ -199,6 +259,15 @@ describe("Tickets API Endpoints", () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data.status).toBe("in_progress");
+    });
+
+    it("should block AI Reviewer from modifying a ticket it neither created nor collaborates on", async () => {
+      const res = await request(app)
+        .put(`/api/tickets/${ticket._id}`)
+        .set("Authorization", `Bearer ${aiReviewerToken}`)
+        .send({ status: "in_progress" });
+
+      expect(res.status).toBe(403);
     });
   });
 

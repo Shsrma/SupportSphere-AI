@@ -13,10 +13,12 @@ const asyncHandler = require("../utils/asyncHandler");
 const { sendSuccess } = require("../utils/responseHelper");
 const jwt = require("jsonwebtoken");
 
-// RP details for WebAuthn
+// RP details for WebAuthn. CLIENT_URL must be the exact origin the frontend is
+// served from (e.g. https://supportsphere.vercel.app) - WebAuthn ties credentials
+// to this origin, so it has to match in every environment, not just localhost.
 const rpName = "SupportSphere AI";
-const rpID = "localhost"; // Standard local RP ID
-const origin = "http://localhost:5173"; // Frontend origin
+const origin = process.env.CLIENT_URL || "http://localhost:5173";
+const rpID = new URL(origin).hostname;
 
 // Helper to generate JWT token for verified passkey authentication
 const generateToken = (user) => {
