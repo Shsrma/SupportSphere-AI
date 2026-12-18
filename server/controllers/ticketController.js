@@ -8,6 +8,9 @@ const { sendSuccess } = require("../utils/responseHelper");
 const { analyzeTicket } = require("../services/geminiService");
 const { uploadToCloudinary } = require("../services/cloudinaryService");
 
+// Treat user search text literally instead of as a regular expression
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 // @desc    Create a new support ticket
 // @route   POST /api/tickets
 // @access  Private (All authenticated users)
@@ -71,33 +74,37 @@ const createTicket = asyncHandler(async (req, res, next) => {
 const getTickets = asyncHandler(async (req, res, next) => {
   const { status, category, priority, search, page = 1, limit = 10 } = req.query;
 
-  // Initialize query filters
-  let query = {};
+  // Every condition goes into $and so no filter can overwrite another one
+  const conditions = [];
 
   // Enforce role-based viewing boundaries (include tickets where user is a creator or collaborator)
   if (req.user.role === "📁 verified_user" || req.user.role === "🔹 guest_user") {
-    query.$or = [
-      { createdBy: req.user._id },
-      { collaborators: req.user._id }
-    ];
+    conditions.push({
+      $or: [{ createdBy: req.user._id }, { collaborators: req.user._id }],
+    });
   }
 
-  // Filter conditions
-  if (status) query.status = status;
-  if (category) query.category = category;
-  if (priority) query.priority = priority;
+  // Filter conditions (String() stops query-operator objects like ?status[$ne]=x)
+  if (status) conditions.push({ status: String(status) });
+  if (category) conditions.push({ category: String(category) });
+  if (priority) conditions.push({ priority: String(priority) });
 
-  // Search keyword check (looks in title or description)
+  // Search keyword check (looks in title or description); escape regex characters
   if (search) {
-    query.$or = [
-      { title: { $regex: search, $options: "i" } },
-      { description: { $regex: search, $options: "i" } },
-    ];
+    const pattern = escapeRegex(String(search));
+    conditions.push({
+      $or: [
+        { title: { $regex: pattern, $options: "i" } },
+        { description: { $regex: pattern, $options: "i" } },
+      ],
+    });
   }
 
-  // Calculate pagination parameters
-  const pageNum = parseInt(page, 10);
-  const limitNum = parseInt(limit, 10);
+  const query = conditions.length > 0 ? { $and: conditions } : {};
+
+  // Calculate pagination parameters (clamped so bad input can't break the query)
+  const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+  const limitNum = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 100);
   const skipNum = (pageNum - 1) * limitNum;
 
   // Execute database query

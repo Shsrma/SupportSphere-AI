@@ -1,6 +1,6 @@
 import { useState, useContext, useEffect, useRef } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
-import { AuthContext } from "../../context/AuthContext";
+import { AuthContext } from "../../context/auth-context";
 import api from "../../services/api";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "react-hot-toast";
@@ -12,12 +12,10 @@ const Login = () => {
     login, 
     verify2fa, 
     loginWithPasskey, 
-    register, 
     loginWithFirebaseSocial, 
     sendFirebaseSms, 
     verifyFirebaseSms, 
-    isAuthenticated, 
-    loading 
+    isAuthenticated
   } = useContext(AuthContext);
   
   // Step control: "login", "2fa", "forgot"
@@ -40,7 +38,7 @@ const Login = () => {
   // Credentials User Registered Phone for 2FA fallback
   const [userPhone, setUserPhone] = useState("");
   const [isSms2fa, setIsSms2fa] = useState(false);
-  const [sms2faSent, setSms2faSent] = useState(false);
+  const [, setSms2faSent] = useState(false);
   const [sms2faCode, setSms2faCode] = useState("");
   const [sms2faSending, setSms2faSending] = useState(false);
   
@@ -146,7 +144,7 @@ const Login = () => {
       } else {
         toast.error(result.error || "Social authentication failed.", { id: "social-auth" });
       }
-    } catch (error) {
+    } catch {
       toast.error("Social identity sync failed.", { id: "social-auth" });
     } finally {
       setIsSubmitting(false);
@@ -156,7 +154,7 @@ const Login = () => {
   // Firebase SMS Handlers for Mobile OTP Login
   const handleSendMobileSms = async (e) => {
     e.preventDefault();
-    const cleanPhoneBody = otpPhoneBody.replace(/[\s\-\(\)]/g, "").replace(/^0+/, "");
+    const cleanPhoneBody = otpPhoneBody.replace(/[\s\-()]/g, "").replace(/^0+/, "");
     if (!cleanPhoneBody) {
       toast.error("Please enter your mobile number.");
       return;

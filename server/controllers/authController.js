@@ -6,6 +6,8 @@ const { sendSuccess } = require("../utils/responseHelper");
 const sendEmail = require("../services/emailService");
 const { sendSms } = require("../services/smsService");
 const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
+const { isFirebaseConfigured, verifyFirebaseIdToken } = require("../services/firebaseAuthService");
 const logger = require("../utils/logger");
 
 /**
@@ -40,6 +42,18 @@ const generateToken = (user) => {
     }
   );
 };
+
+// Token + public user fields returned after any successful sign-in
+const buildAuthPayload = (user) => ({
+  token: generateToken(user),
+  user: {
+    id: user._id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    avatar: user.avatar,
+  },
+});
 
 // @desc    Send 6-digit OTP verification code to email (Signup validation)
 // @route   POST /api/auth/send-otp
@@ -92,76 +106,127 @@ const sendOtp = asyncHandler(async (req, res, next) => {
 // @route   POST /api/auth/register
 // @access  Public
 const registerUser = asyncHandler(async (req, res, next) => {
-  const { name, email, password, phoneNumber, otp, isOAuth } = req.body;
+  const { name, email, password, phoneNumber, otp } = req.body;
 
-  if (!isOAuth && !otp) {
+  if (!otp) {
     return next(new AppError("Verification OTP code is required", 400));
   }
 
-  // 1. Verify OTP first (only if not OAuth)
-  if (!isOAuth) {
-    const otpRecord = await Otp.findOne({ email }).sort({ createdAt: -1 });
-    if (!otpRecord || otpRecord.otp !== otp || otpRecord.expiresAt < new Date()) {
-      return next(new AppError("Invalid or expired verification code (5m limit)", 400));
-    }
+  // 1. Verify OTP first
+  const otpRecord = await Otp.findOne({ email }).sort({ createdAt: -1 });
+  if (!otpRecord || otpRecord.otp !== otp || otpRecord.expiresAt < new Date()) {
+    return next(new AppError("Invalid or expired verification code (5m limit)", 400));
   }
 
   // 2. Check if user already exists
   const userExists = await User.findOne({ email });
   if (userExists) {
-    if (isOAuth) {
-      // For OAuth, if account already exists, log them in directly
-      const token = generateToken(userExists);
-      return sendSuccess(res, "User authenticated via social identity", {
-        token,
-        user: {
-          id: userExists._id,
-          name: userExists.name,
-          email: userExists.email,
-          role: userExists.role,
-          avatar: userExists.avatar,
-        },
-      });
-    }
     return next(new AppError("User with this email already exists", 400));
   }
 
-  // 3. Create new user — SECURITY FIX: Role is hardcoded to '📁 verified_user' to prevent escalation
+  // 3. Create new user — Role is hardcoded to '📁 verified_user' to prevent escalation
   const user = await User.create({
     name,
     email,
-    password: password || Math.random().toString(36).substring(2, 12) + "A!", // secure dummy password
+    password,
     role: "📁 verified_user",
     phoneNumber: phoneNumber || "",
-    isVerified: true, // Mark verified after valid OTP match or OAuth
+    isVerified: true, // Verified by the OTP match above
   });
 
-  if (user) {
-    // Clean up used OTP record (if not OAuth)
-    if (!isOAuth) {
-      await Otp.deleteMany({ email });
+  await Otp.deleteMany({ email });
+
+  sendSuccess(res, "User registered successfully", buildAuthPayload(user), 201);
+});
+
+// Strips spaces, dashes and brackets so "+91 98765-43210" matches "+919876543210"
+const normalizePhone = (phone) => (phone || "").replace(/[^\d+]/g, "");
+
+// Random password for accounts that sign in through Firebase only
+const randomPassword = () => crypto.randomBytes(24).toString("base64url");
+
+// @desc    Sign in or sign up with a Firebase ID token (Google, GitHub, Microsoft, phone)
+// @route   POST /api/auth/firebase
+// @access  Public
+const firebaseLogin = asyncHandler(async (req, res, next) => {
+  const { idToken, email: requestedEmail } = req.body;
+
+  if (!idToken) {
+    return next(new AppError("Firebase ID token is required", 400));
+  }
+
+  if (!isFirebaseConfigured()) {
+    return next(new AppError("Social and phone sign-in are not configured on this server", 503));
+  }
+
+  // Only trust identity data that Google has signed
+  let decoded;
+  try {
+    decoded = await verifyFirebaseIdToken(idToken);
+  } catch (error) {
+    logger.warn(`Rejected Firebase ID token: ${error.message}`);
+    return next(new AppError("Invalid or expired sign-in token. Please sign in again.", 401));
+  }
+
+  const provider = decoded.firebase?.sign_in_provider || "oauth";
+  let user;
+
+  if (provider === "phone") {
+    const verifiedPhone = normalizePhone(decoded.phone_number);
+    if (!verifiedPhone) {
+      return next(new AppError("Phone sign-in token has no phone number", 401));
     }
 
-    const token = generateToken(user);
-    
-    sendSuccess(
-      res,
-      "User registered successfully",
-      {
-        token,
-        user: {
-          id: user._id,
-          name: user.name,
-          email: user.email,
-          role: user.role,
-          avatar: user.avatar,
-        },
-      },
-      201
-    );
+    if (requestedEmail) {
+      // SMS used as a second factor for a known account: the phone on file must match
+      user = await User.findOne({ email: requestedEmail.toLowerCase().trim() });
+      if (!user || normalizePhone(user.phoneNumber) !== verifiedPhone) {
+        return next(new AppError("This phone number is not registered to that account", 401));
+      }
+    } else {
+      user = await User.findOne({ phoneNumber: verifiedPhone });
+      if (!user) {
+        user = await User.create({
+          name: decoded.name || "Verified Mobile User",
+          email: `phone_${verifiedPhone.replace("+", "")}_${decoded.uid}@supportsphere.ai`,
+          password: randomPassword(),
+          role: "📁 verified_user",
+          phoneNumber: verifiedPhone,
+          isVerified: true,
+        });
+      }
+    }
   } else {
-    return next(new AppError("Invalid user data", 400));
+    // Only link to an existing account by email if the provider verified that email.
+    // Otherwise the account is keyed to this Firebase user's uid.
+    const providerName = provider.split(".")[0];
+    const email =
+      decoded.email && decoded.email_verified === true
+        ? decoded.email.toLowerCase()
+        : `${providerName}_user_${decoded.uid}@supportsphere.ai`;
+
+    user = await User.findOne({ email });
+    if (!user) {
+      user = await User.create({
+        name: decoded.name || `${providerName} user`,
+        email,
+        password: randomPassword(),
+        role: "📁 verified_user",
+        phoneNumber: normalizePhone(decoded.phone_number),
+        avatar: decoded.picture || "",
+        isVerified: true,
+      });
+    }
   }
+
+  if (user.status === "suspended") {
+    return next(new AppError("Your account has been suspended. Please contact admin.", 403));
+  }
+
+  user.lastLogin = new Date();
+  await user.save({ validateBeforeSave: false });
+
+  sendSuccess(res, "User authenticated via Firebase", buildAuthPayload(user));
 });
 
 // @desc    Authenticate user & check password (Initiate 2FA check)
@@ -398,6 +463,7 @@ const getUserProfile = asyncHandler(async (req, res, next) => {
 module.exports = {
   sendOtp,
   registerUser,
+  firebaseLogin,
   loginUser,
   verify2Fa,
   forgotPassword,

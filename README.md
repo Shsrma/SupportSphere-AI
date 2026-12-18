@@ -288,6 +288,11 @@ EMAIL_PASS=
 
 GEMINI_API_KEY=
 
+# Firebase project ID (Firebase console > Project settings). Required for
+# Google / GitHub / Microsoft / phone sign-in: the server uses it to verify
+# the Firebase ID token the client sends to POST /api/auth/firebase.
+FIREBASE_PROJECT_ID=
+
 CLOUDINARY_CLOUD_NAME=
 CLOUDINARY_API_KEY=
 CLOUDINARY_API_SECRET=

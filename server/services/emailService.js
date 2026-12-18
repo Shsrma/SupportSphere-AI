@@ -93,7 +93,7 @@ const sendEmail = async ({ to, subject, html, text }) => {
       console.log(`\n🔗 [ETHEREAL EMAIL] View sent email at: ${testUrl}\n`);
     }
     return sentInfo;
-  } catch (err) {
+  } catch {
     console.warn("⚠️ [Mailer Warning] Failed to create Ethereal account, falling back to local console simulator.");
   }
 

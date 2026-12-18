@@ -3,7 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import api from "../../services/api";
 import { motion } from "framer-motion";
 import { toast } from "react-hot-toast";
-import { ArrowLeft, Send, Loader2, Sparkles, AlertCircle } from "lucide-react";
+import { ArrowLeft, Send, Loader2, Sparkles } from "lucide-react";
 
 const CreateTicket = () => {
   const [title, setTitle] = useState("");

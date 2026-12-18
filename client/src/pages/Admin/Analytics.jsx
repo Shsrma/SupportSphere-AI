@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import api from "../../services/api";
-import { motion } from "framer-motion";
 import { 
   Bar, Doughnut 
 } from "react-chartjs-2";

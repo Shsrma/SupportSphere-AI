@@ -1,11 +1,11 @@
 import { useState, useEffect, useContext } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import api from "../../services/api";
-import { AuthContext } from "../../context/AuthContext";
+import { AuthContext } from "../../context/auth-context";
 import { motion } from "framer-motion";
 import { toast } from "react-hot-toast";
 import { 
-  ArrowLeft, Clock, AlertTriangle, CheckCircle, User, Calendar, MessageSquare, Send, Sparkles, UserCheck, Trash2, Loader2, Users, X 
+  ArrowLeft, AlertTriangle, CheckCircle, User, Calendar, MessageSquare, Send, Sparkles, UserCheck, Trash2, Loader2, Users, X 
 } from "lucide-react";
 
 const TicketDetails = () => {
@@ -46,7 +46,7 @@ const TicketDetails = () => {
         setIsEditing(false);
         toast.success("Ticket details updated successfully.");
       }
-    } catch (error) {
+    } catch {
       toast.error("Failed to update ticket.");
     } finally {
       setUpdatingTicket(false);
@@ -82,37 +82,44 @@ const TicketDetails = () => {
         setTicket(response.data.data);
         toast.success("Collaborator removed.");
       }
-    } catch (error) {
+    } catch {
       toast.error("Failed to remove collaborator.");
     }
   };
 
   // Fetch ticket details, comments, and staff list (if admin/support)
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const ticketRes = await api.get(`/tickets/${id}`);
-      setTicket(ticketRes.data.data);
-
-      const commentsRes = await api.get(`/tickets/${id}/comments`);
-      setComments(commentsRes.data.data);
-
-      if (isAdmin || isSupport) {
-        const staffRes = await api.get("/admin/staff");
-        setStaffList(staffRes.data.data);
-      }
-    } catch (error) {
-      console.error("Error loading ticket data:", error);
-      toast.error("Failed to retrieve ticket details.");
-      navigate("/tickets");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
+    let active = true;
+    const fetchData = async () => {
+      setLoading(true);
+      try {
+        const ticketRes = await api.get(`/tickets/${id}`);
+        if (!active) return;
+        setTicket(ticketRes.data.data);
+
+        const commentsRes = await api.get(`/tickets/${id}/comments`);
+        if (!active) return;
+        setComments(commentsRes.data.data);
+
+        if (isAdmin || isSupport) {
+          const staffRes = await api.get("/admin/staff");
+          if (!active) return;
+          setStaffList(staffRes.data.data);
+        }
+      } catch (error) {
+        if (!active) return;
+        console.error("Error loading ticket data:", error);
+        toast.error("Failed to retrieve ticket details.");
+        navigate("/tickets");
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
     fetchData();
-  }, [id]);
+    return () => {
+      active = false;
+    };
+  }, [id, isAdmin, isSupport, navigate]);
 
   // Handle new comment submission
   const handleCommentSubmit = async (e) => {
@@ -131,7 +138,7 @@ const TicketDetails = () => {
         const ticketRes = await api.get(`/tickets/${id}`);
         setTicket(ticketRes.data.data);
       }
-    } catch (error) {
+    } catch {
       toast.error("Failed to post comment.");
     } finally {
       setSubmittingComment(false);
@@ -150,7 +157,7 @@ const TicketDetails = () => {
         setTicket(response.data.data);
         toast.success(`Ticket ${fieldName} updated successfully.`);
       }
-    } catch (error) {
+    } catch {
       toast.error(`Failed to update ${fieldName}.`);
     } finally {
       setUpdatingTicket(false);
@@ -166,7 +173,7 @@ const TicketDetails = () => {
         toast.success("Ticket deleted successfully.");
         navigate("/tickets");
       }
-    } catch (error) {
+    } catch {
       toast.error("Failed to delete ticket.");
     }
   };

@@ -1,7 +1,7 @@
 let twilio = null;
 try {
   twilio = require("twilio");
-} catch (err) {
+} catch {
   console.warn("⚠️ [SMS Service] twilio package is not installed. Will use local console fallback.");
 }
 

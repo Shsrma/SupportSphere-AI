@@ -1,6 +1,6 @@
-import { createContext, useState, useEffect } from "react";
+import { useState, useEffect } from "react";
+import { AuthContext } from "./auth-context";
 import api from "../services/api";
-import { toast } from "react-hot-toast";
 import { startRegistration, startAuthentication } from "@simplewebauthn/browser";
 import { 
   auth, 
@@ -12,13 +12,19 @@ import {
   signInWithPhoneNumber 
 } from "../firebase";
 
-export const AuthContext = createContext();
-
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [confirmationResult, setConfirmationResult] = useState(null);
+
+  // Logout handler
+  const logout = () => {
+    localStorage.removeItem("token");
+    localStorage.removeItem("user");
+    setToken(null);
+    setUser(null);
+  };
 
   // Initialize Auth state from localStorage
   useEffect(() => {
@@ -167,8 +173,16 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Register handler (passing OTP code and optional isOAuth)
-  const register = async (name, email, password, phoneNumber, otp, isOAuth) => {
+  // Store a successful sign-in response
+  const saveSession = (token, userData) => {
+    localStorage.setItem("token", token);
+    localStorage.setItem("user", JSON.stringify(userData));
+    setToken(token);
+    setUser(userData);
+  };
+
+  // Register handler (email + password, verified by OTP code)
+  const register = async (name, email, password, phoneNumber, otp) => {
     setLoading(true);
     try {
       const response = await api.post("/auth/register", {
@@ -177,20 +191,29 @@ export const AuthProvider = ({ children }) => {
         password,
         phoneNumber,
         otp,
-        isOAuth,
       });
       const { token, user: userData } = response.data.data;
-
-      localStorage.setItem("token", token);
-      localStorage.setItem("user", JSON.stringify(userData));
-
-      setToken(token);
-      setUser(userData);
+      saveSession(token, userData);
       setLoading(false);
       return { success: true, user: userData };
     } catch (error) {
       setLoading(false);
       const message = error.response?.data?.message || "Registration failed.";
+      return { success: false, error: message };
+    }
+  };
+
+  // Exchange a Firebase ID token for our own session. The server verifies the
+  // token with Google, so identity is never taken from the browser on trust.
+  const signInWithFirebaseUser = async (firebaseUser, email) => {
+    const idToken = await firebaseUser.getIdToken();
+    try {
+      const response = await api.post("/auth/firebase", { idToken, email });
+      const { token, user: userData } = response.data.data;
+      saveSession(token, userData);
+      return { success: true, user: userData };
+    } catch (error) {
+      const message = error.response?.data?.message || "Sign-in failed.";
       return { success: false, error: message };
     }
   };
@@ -206,35 +229,12 @@ export const AuthProvider = ({ children }) => {
       else throw new Error("Unsupported provider");
 
       const result = await signInWithPopup(auth, provider);
-      const firebaseUser = result.user;
-
-      const name = firebaseUser.displayName || `${providerName} User`;
-      const email = firebaseUser.email || `${providerName.toLowerCase()}_user_${firebaseUser.uid}@supportsphere.ai`;
-      const phoneNumber = firebaseUser.phoneNumber || "";
-
-      // Register or sign in via our backend using the isOAuth flag
-      const backendResponse = await register(name, email, "", phoneNumber, "", true);
-      setLoading(false);
-      return backendResponse;
+      return await signInWithFirebaseUser(result.user);
     } catch (error) {
-      setLoading(false);
       console.error("Firebase social login error:", error);
-
-      // Fallback for development if Firebase is not configured or fails on localhost
-      if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
-        console.warn(`[Firebase Fallback] Catching error and simulating ${providerName} login in development mode.`, error);
-        toast.success(`[Dev Mode] Firebase not configured. Simulating ${providerName} login.`, { duration: 5000 });
-        
-        const mockUid = "mock_uid_" + Math.random().toString(36).substring(2, 10);
-        const name = `Mock ${providerName} User`;
-        const email = `mock_${providerName.toLowerCase()}_${mockUid}@supportsphere.ai`;
-        const phoneNumber = "+919999999999";
-        
-        const backendResponse = await register(name, email, "", phoneNumber, "", true);
-        return backendResponse;
-      }
-
       return { success: false, error: error.message || "Social authentication failed." };
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -246,82 +246,39 @@ export const AuthProvider = ({ children }) => {
       if (window.recaptchaVerifier) {
         window.recaptchaVerifier.clear();
       }
-      
+
       window.recaptchaVerifier = new RecaptchaVerifier(auth, recaptchaContainerId, {
         size: "invisible",
-        callback: (response) => {
-          // reCAPTCHA solved, direct SMS trigger
-        }
       });
 
       const confirmResult = await signInWithPhoneNumber(auth, phoneNumber, window.recaptchaVerifier);
       setConfirmationResult(confirmResult);
-      setLoading(false);
       return { success: true };
     } catch (error) {
-      setLoading(false);
       console.error("Firebase SMS send error:", error);
-
-      // Fallback for development if Firebase SMS is not configured or fails on localhost
-      if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
-        console.warn("[Firebase Fallback] Catching error and simulating SMS send in development.", error);
-        toast.success(`[Dev Mode] Firebase SMS not configured. Code is: 123456`, { duration: 10000 });
-        
-        setConfirmationResult({
-          confirm: async (code) => {
-            if (code === "123456") {
-              const mockUid = "mock_phone_uid_" + Math.random().toString(36).substring(2, 10);
-              return {
-                user: {
-                  displayName: "Mock Mobile User",
-                  phoneNumber: phoneNumber,
-                  uid: mockUid,
-                }
-              };
-            } else {
-              throw new Error("Invalid verification code. Correct mock code is 123456.");
-            }
-          }
-        });
-        return { success: true, simulated: true };
-      }
-
       return { success: false, error: error.message || "Failed to send SMS verification code." };
+    } finally {
+      setLoading(false);
     }
   };
 
-  // Confirm Firebase SMS OTP code
-  const verifyFirebaseSms = async (smsCode, customEmail) => {
+  // Confirm Firebase SMS OTP code. Pass the account email when SMS is used as
+  // a second factor; the server checks that phone belongs to that account.
+  const verifyFirebaseSms = async (smsCode, accountEmail) => {
     setLoading(true);
     try {
       if (!confirmationResult) {
         throw new Error("No pending SMS verification challenge found.");
       }
-      
+
       const result = await confirmationResult.confirm(smsCode);
-      const firebaseUser = result.user;
-
-      const name = firebaseUser.displayName || "Verified Mobile User";
-      const phoneNumber = firebaseUser.phoneNumber;
-      const email = customEmail || `phone_${phoneNumber.replace("+", "")}_${firebaseUser.uid}@supportsphere.ai`;
-
-      // Call unified register/login with isOAuth flag
-      const backendResponse = await register(name, email, "", phoneNumber, "", true);
-      setLoading(false);
-      return backendResponse;
+      return await signInWithFirebaseUser(result.user, accountEmail);
     } catch (error) {
-      setLoading(false);
       console.error("Firebase SMS verify error:", error);
       return { success: false, error: error.message || "Invalid SMS verification code." };
+    } finally {
+      setLoading(false);
     }
-  };
-
-  // Logout handler
-  const logout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-    setToken(null);
-    setUser(null);
   };
 
   return (

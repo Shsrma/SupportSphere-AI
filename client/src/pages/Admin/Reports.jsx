@@ -124,7 +124,7 @@ const Reports = () => {
       doc.setFont("helvetica", "normal");
       let y = 70;
       
-      tickets.forEach((t, i) => {
+      tickets.forEach((t) => {
         if (y > 260) {
           doc.addPage();
           y = 30; // reset y offset on new page
@@ -149,7 +149,7 @@ const Reports = () => {
 
       doc.save(`SupportSphere_Active_Queue_${Date.now()}.pdf`);
       toast.success("Active tickets queue report downloaded!");
-    } catch (error) {
+    } catch {
       toast.error("Failed to generate ticket registry report.");
     } finally {
       setDownloading(false);
@@ -273,7 +273,7 @@ const Reports = () => {
       doc.save(`SupportSphere_Case_Report_${ticket._id.substring(18)}.pdf`);
       toast.success("Case Audit Report PDF downloaded!");
       setTicketId("");
-    } catch (error) {
+    } catch {
       toast.error("Failed to compile case report. Check ticket ID.");
     } finally {
       setDownloading(false);

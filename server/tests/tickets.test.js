@@ -122,6 +122,27 @@ describe("Tickets API Endpoints", () => {
       expect(res.body.data.tickets[0].title).toBe("User Ticket 1");
     });
 
+    it("should keep the ownership restriction when a standard user searches", async () => {
+      // "Desc" matches both tickets; only the user's own one may come back
+      const res = await request(app)
+        .get("/api/tickets?search=Desc")
+        .set("Authorization", `Bearer ${verifiedToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.tickets).toHaveLength(1);
+      expect(res.body.data.tickets[0].title).toBe("User Ticket 1");
+      expect(res.body.data.pagination.total).toBe(1);
+    });
+
+    it("should treat search text literally rather than as a regular expression", async () => {
+      const res = await request(app)
+        .get("/api/tickets?search=.*")
+        .set("Authorization", `Bearer ${supportToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.tickets).toHaveLength(0);
+    });
+
     it("should allow support agents to view all tickets in the system", async () => {
       const res = await request(app)
         .get("/api/tickets")

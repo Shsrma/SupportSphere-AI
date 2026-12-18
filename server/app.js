@@ -37,7 +37,8 @@ app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100
+  max: 100,
+  skip: () => process.env.NODE_ENV === "test",
 });
 
 app.use(limiter);
@@ -63,4 +64,4 @@ app.use("/api/notifications", notificationRoutes);
 const errorMiddleware = require("./middleware/errorMiddleware");
 app.use(errorMiddleware);
 
-module.exports = app;
+module.exports = app;

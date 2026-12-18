@@ -1,14 +1,13 @@
 import { useState, useEffect, useContext } from "react";
 import { Link } from "react-router-dom";
 import api from "../../services/api";
-import { AuthContext } from "../../context/AuthContext";
-import { motion } from "framer-motion";
+import { AuthContext } from "../../context/auth-context";
 import { 
-  Ticket, Plus, Search, Filter, AlertCircle, Clock, CheckCircle2, Archive, Loader2, ChevronLeft, ChevronRight 
+  Ticket, Plus, Search, AlertCircle, Clock, CheckCircle2, Archive, Loader2, ChevronLeft, ChevronRight 
 } from "lucide-react";
 
 const TicketList = () => {
-  const { user, isAdmin, isSupport } = useContext(AuthContext);
+  const { isAdmin, isSupport } = useContext(AuthContext);
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
   
@@ -20,40 +19,48 @@ const TicketList = () => {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
+  // The search box only applies when submitted; the counter forces a refetch
+  const [appliedSearch, setAppliedSearch] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+
   // Fetch tickets on load & query updates
-  const fetchTickets = async () => {
-    setLoading(true);
-    try {
-      const params = {
-        page,
-        limit: 8,
-      };
-
-      if (search) params.search = search;
-      if (status) params.status = status;
-      if (category) params.category = category;
-      if (priority) params.priority = priority;
-
-      const response = await api.get("/tickets", { params });
-      if (response.data.success) {
-        setTickets(response.data.data.tickets);
-        setTotalPages(response.data.data.pagination.pages || 1);
-      }
-    } catch (error) {
-      console.error("Error fetching tickets:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
+    let active = true;
+    const fetchTickets = async () => {
+      setLoading(true);
+      try {
+        const params = {
+          page,
+          limit: 8,
+        };
+
+        if (appliedSearch) params.search = appliedSearch;
+        if (status) params.status = status;
+        if (category) params.category = category;
+        if (priority) params.priority = priority;
+
+        const response = await api.get("/tickets", { params });
+        if (active && response.data.success) {
+          setTickets(response.data.data.tickets);
+          setTotalPages(response.data.data.pagination.pages || 1);
+        }
+      } catch (error) {
+        console.error("Error fetching tickets:", error);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
     fetchTickets();
-  }, [page, status, category, priority]);
+    return () => {
+      active = false;
+    };
+  }, [page, status, category, priority, appliedSearch, reloadKey]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
     setPage(1);
-    fetchTickets();
+    setAppliedSearch(search);
+    setReloadKey((key) => key + 1);
   };
 
   const getPriorityStyle = (prio) => {

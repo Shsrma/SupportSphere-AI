@@ -1,5 +1,5 @@
 import { useContext, useState, useEffect } from "react";
-import { AuthContext } from "../../context/AuthContext";
+import { AuthContext } from "../../context/auth-context";
 import { Fingerprint, Loader2, ShieldCheck, KeyRound } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { motion } from "framer-motion";
@@ -28,26 +28,31 @@ const Settings = () => {
 
   const isSystemAdmin = ["⚡ god_admin", "👑 super_admin", "🛡️ admin"].includes(user?.role);
 
-  const fetchUsers = async () => {
-    setLoadingUsers(true);
-    try {
-      const response = await api.get("/admin/users");
-      if (response.data.success) {
-        setUsers(response.data.data);
-      }
-    } catch (error) {
-      console.error("Failed to fetch users:", error);
-      toast.error("Failed to load user list");
-    } finally {
-      setLoadingUsers(false);
-    }
-  };
+  // Bumped after a role change to reload the user list
+  const [usersReloadKey, setUsersReloadKey] = useState(0);
 
   useEffect(() => {
-    if (isSystemAdmin) {
-      fetchUsers();
-    }
-  }, [user, isSystemAdmin]);
+    if (!isSystemAdmin) return;
+    let active = true;
+    const loadUsers = async () => {
+      setLoadingUsers(true);
+      try {
+        const response = await api.get("/admin/users");
+        if (active && response.data.success) {
+          setUsers(response.data.data);
+        }
+      } catch (error) {
+        console.error("Failed to fetch users:", error);
+        toast.error("Failed to load user list");
+      } finally {
+        if (active) setLoadingUsers(false);
+      }
+    };
+    loadUsers();
+    return () => {
+      active = false;
+    };
+  }, [isSystemAdmin, usersReloadKey]);
 
   const handleUpdateRole = async (targetUserId, newRole) => {
     setUpdatingUserId(targetUserId);
@@ -55,7 +60,7 @@ const Settings = () => {
       const response = await api.put(`/admin/users/${targetUserId}/role`, { role: newRole });
       if (response.data.success) {
         toast.success("User role updated successfully!");
-        fetchUsers();
+        setUsersReloadKey((key) => key + 1);
       }
     } catch (error) {
       console.error("Failed to update role:", error);

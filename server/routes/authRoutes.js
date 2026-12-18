@@ -5,6 +5,7 @@ const rateLimit = require("express-rate-limit");
 const {
   sendOtp,
   registerUser,
+  firebaseLogin,
   loginUser,
   verify2Fa,
   forgotPassword,
@@ -30,6 +31,7 @@ const authLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === "test", // Jest runs many auth calls from one IP
 });
 
 // @route   POST /api/auth/send-otp - Send OTP verification code (Signup)
@@ -37,6 +39,9 @@ router.post("/send-otp", authLimiter, sendOtp);
 
 // @route   POST /api/auth/register - Register user
 router.post("/register", authLimiter, registerValidator, validate, registerUser);
+
+// @route   POST /api/auth/firebase - Sign in with a verified Firebase ID token
+router.post("/firebase", authLimiter, firebaseLogin);
 
 // @route   POST /api/auth/login - Credentials check & initiate 2FA
 router.post("/login", authLimiter, loginValidator, validate, loginUser);
