@@ -25,10 +25,10 @@
     "firebase-admin": "^13.10.0",
     "helmet": "^8.2.0",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^9.6.2",
+    "mongoose": "^9.13.6",
     "morgan": "^1.10.0",
     "multer": "^2.1.1",
-    "nodemailer": "^8.0.9",
+    "nodemailer": "^11.1.0",
     "twilio": "^5.1.0",
     "winston": "^3.13.0"
   },
